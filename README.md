@@ -2,24 +2,43 @@
 
 Full-stack AI-triaged incident & support ticket management platform.
 
-## Repository Structure
+## Project Structure
 
-- **`ticketservice/`** — Spring Boot 4 (Java 21) REST API with PostgreSQL, Flyway migrations, RabbitMQ Transactional Outbox, Stateless JWT RBAC (`USER`, `AGENT`, `ADMIN`), Optimistic Locking (`@Version`), Idempotency Keys, SLA Escalation Scheduler, and Resilience4j-protected Gemini AI Triage.
-- **`resolveiq-ui/`** — React + Vite + Tailwind CSS dashboard with JWT authentication, idempotent ticket creation, AI triage insights, and optimistic locking `409 Conflict` handling.
+```text
+resolveiq/
+├── .github/workflows/ci.yml    # GitHub Actions CI (Backend + Frontend)
+├── backend/                    # Spring Boot 4 (Java 21) REST API
+│   ├── Dockerfile
+│   ├── pom.xml
+│   └── src/
+├── frontend/                   # React + Vite + Tailwind CSS Dashboard
+│   ├── Dockerfile
+│   ├── package.json
+│   └── src/
+├── .env.example                # Environment variables template
+├── .gitignore
+└── docker-compose.yml          # Full-stack local orchestration
+```
 
 ## Quick Start
 
-### 1. Full Stack with Docker (Backend + PostgreSQL + RabbitMQ)
+### 1. Full Stack with Docker Compose
 ```bash
-cd ticketservice
 docker compose up --build
 ```
-Swagger UI: `http://localhost:8081/swagger-ui.html`  
-RabbitMQ Management: `http://localhost:15672` (`guest` / `guest`)
+- **Frontend:** `http://localhost:3000`
+- **Backend Swagger UI:** `http://localhost:8081/swagger-ui.html`
+- **RabbitMQ Management:** `http://localhost:15672` (`guest` / `guest`)
 
-### 2. Frontend (`resolveiq-ui`)
+### 2. Local Development (Without Docker)
+**Backend:**
 ```bash
-cd resolveiq-ui
+cd backend
+./mvnw spring-boot:run
+```
+**Frontend:**
+```bash
+cd frontend
 npm install
 npm run dev
 ```
