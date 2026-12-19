@@ -1,0 +1,201 @@
+package com.resolveiq.ticketservice.service;
+
+import com.resolveiq.ticketservice.dto.AssignTicketRequest;
+import com.resolveiq.ticketservice.dto.CommentResponse;
+import com.resolveiq.ticketservice.dto.CreateCommentRequest;
+import com.resolveiq.ticketservice.dto.CreateTicketRequest;
+import com.resolveiq.ticketservice.dto.TicketResponse;
+import com.resolveiq.ticketservice.entity.Comment;
+import com.resolveiq.ticketservice.entity.OutboxEvent;
+import com.resolveiq.ticketservice.entity.Ticket;
+import com.resolveiq.ticketservice.entity.TicketAuditLog;
+import com.resolveiq.ticketservice.entity.TicketPriority;
+import com.resolveiq.ticketservice.entity.TicketStatus;
+import com.resolveiq.ticketservice.event.TicketCreatedEvent;
+import com.resolveiq.ticketservice.exception.InvalidStatusTransitionException;
+import com.resolveiq.ticketservice.exception.TicketNotFoundException;
+import com.resolveiq.ticketservice.repository.CommentRepository;
+import com.resolveiq.ticketservice.repository.OutboxEventRepository;
+import com.resolveiq.ticketservice.repository.TicketAuditLogRepository;
+import com.resolveiq.ticketservice.repository.TicketRepository;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+import java.util.List;
+
+@Service
+public class TicketService {
+
+    private final TicketRepository ticketRepository;
+    private final CommentRepository commentRepository;
+    private final TicketAuditLogRepository auditLogRepository;
+    private final OutboxEventRepository outboxEventRepository;
+    private final ObjectMapper objectMapper;
+
+    // Constructor Injection (Best Practice over @Autowired on fields)
+    public TicketService(
+            TicketRepository ticketRepository,
+            CommentRepository commentRepository,
+            TicketAuditLogRepository auditLogRepository,
+            OutboxEventRepository outboxEventRepository,
+            ObjectMapper objectMapper) {
+        this.ticketRepository = ticketRepository;
+        this.commentRepository = commentRepository;
+        this.auditLogRepository = auditLogRepository;
+        this.outboxEventRepository = outboxEventRepository;
+        this.objectMapper = objectMapper;
+    }
+
+    @Transactional
+    public TicketResponse createTicket(CreateTicketRequest request, String idempotencyKey) {
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            var existing = ticketRepository.findByIdempotencyKey(idempotencyKey);
+            if (existing.isPresent()) {
+                return mapToResponse(existing.get());
+            }
+        }
+
+        Ticket ticket = Ticket.builder()
+                .title(request.title())
+                .description(request.description())
+                .idempotencyKey(idempotencyKey)
+                .build();
+
+        try {
+            Ticket saved = ticketRepository.saveAndFlush(ticket);
+            recordAudit(saved.getId(), "CREATED", null, saved.getStatus().name(), getCurrentUsername());
+            String payload = objectMapper.writeValueAsString(
+                    new TicketCreatedEvent(saved.getId(), saved.getTitle(), saved.getDescription())
+            );
+            outboxEventRepository.save(OutboxEvent.builder()
+                    .eventType("TICKET_CREATED")
+                    .payload(payload)
+                    .status("PENDING")
+                    .build());
+            return mapToResponse(saved);
+        } catch (DataIntegrityViolationException ex) {
+            // Handles two identical requests hitting the DB at the exact same millisecond
+            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+                return ticketRepository.findByIdempotencyKey(idempotencyKey)
+                        .map(this::mapToResponse)
+                        .orElseThrow(() -> ex);
+            }
+            throw ex;
+        }
+    }
+
+    public Page<TicketResponse> getAllTickets(TicketStatus status, TicketPriority priority, Pageable pageable) {
+        return ticketRepository.findAllWithFilters(status, priority, pageable)
+                .map(this::mapToResponse);
+    }
+
+    public TicketResponse getTicketById(Long id) {
+        Ticket ticket = ticketRepository.findById(id)
+                .orElseThrow(() -> new TicketNotFoundException(id));
+        return mapToResponse(ticket);
+    }
+
+    @Transactional
+    public TicketResponse updateTicketStatus(Long id, TicketStatus newStatus) {
+        Ticket ticket = ticketRepository.findById(id)
+                .orElseThrow(() -> new TicketNotFoundException(id));
+
+        if (!ticket.getStatus().canTransitionTo(newStatus)) {
+            throw new InvalidStatusTransitionException(ticket.getStatus(), newStatus);
+        }
+
+        TicketStatus previousStatus = ticket.getStatus();
+        ticket.setStatus(newStatus);
+        Ticket saved = ticketRepository.saveAndFlush(ticket);
+        recordAudit(saved.getId(), "STATUS_CHANGED", previousStatus.name(), newStatus.name(), getCurrentUsername());
+        return mapToResponse(saved);
+    }
+
+    @Transactional
+    public TicketResponse assignTicket(Long id, AssignTicketRequest request) {
+        Ticket ticket = ticketRepository.findById(id)
+                .orElseThrow(() -> new TicketNotFoundException(id));
+
+        if (!request.expectedVersion().equals(ticket.getVersion())) {
+            throw new ObjectOptimisticLockingFailureException(Ticket.class, id);
+        }
+
+        String previousAgent = ticket.getAssignedTo();
+        ticket.setAssignedTo(request.agentId());
+
+        Ticket saved = ticketRepository.saveAndFlush(ticket);
+        recordAudit(saved.getId(), "ASSIGNED", previousAgent, request.agentId(), getCurrentUsername());
+        return mapToResponse(saved);
+    }
+
+    @Transactional
+    public CommentResponse addComment(Long ticketId, CreateCommentRequest request) {
+        Ticket ticket = ticketRepository.findById(ticketId)
+                .orElseThrow(() -> new TicketNotFoundException(ticketId));
+
+        Comment comment = Comment.builder()
+                .message(request.message())
+                .ticket(ticket)
+                .build();
+
+        Comment saved = commentRepository.save(comment);
+        return new CommentResponse(saved.getId(), ticketId, saved.getMessage(), saved.getCreatedAt());
+    }
+
+    public Page<CommentResponse> getComments(Long ticketId, Pageable pageable) {
+        if (!ticketRepository.existsById(ticketId)) {
+            throw new TicketNotFoundException(ticketId);
+        }
+        return commentRepository.findByTicketIdOrderByCreatedAtAsc(ticketId, pageable)
+                .map(c -> new CommentResponse(c.getId(), ticketId, c.getMessage(), c.getCreatedAt()));
+    }
+
+    public List<TicketAuditLog> getAuditLogs(Long ticketId) {
+        if (!ticketRepository.existsById(ticketId)) {
+            throw new TicketNotFoundException(ticketId);
+        }
+        return auditLogRepository.findByTicketIdOrderByCreatedAtDesc(ticketId);
+    }
+
+    private String getCurrentUsername() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated() && !"anonymousUser".equals(auth.getName())) {
+            return auth.getName();
+        }
+        return "SYSTEM";
+    }
+
+    private void recordAudit(Long ticketId, String action, String oldValue, String newValue, String performedBy) {
+        auditLogRepository.save(TicketAuditLog.builder()
+                .ticketId(ticketId)
+                .action(action)
+                .oldValue(oldValue)
+                .newValue(newValue)
+                .performedBy(performedBy)
+                .build());
+    }
+
+    private TicketResponse mapToResponse(Ticket ticket) {
+        return new TicketResponse(
+                ticket.getId(),
+                ticket.getTitle(),
+                ticket.getDescription(),
+                ticket.getStatus(),
+                ticket.getPriority(),
+                ticket.getAssignedTo(),
+                ticket.getVersion(),
+                ticket.getTriageStatus(),
+                ticket.getAiCategory(),
+                ticket.getAiSentiment(),
+                ticket.getAiSuggestedReply(),
+                ticket.getCreatedAt(),
+                ticket.getUpdatedAt()
+        );
+    }
+}

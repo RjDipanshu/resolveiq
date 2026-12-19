@@ -1,0 +1,23 @@
+# Build outputs
+target/
+dist/
+build/
+
+# Dependencies
+node_modules/
+
+# Environment & secrets
+.env
+*.env
+!.env.example
+
+# IDE & OS
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Local notes / generated docs
+INTERVIEW_CODE_WALKTHROUGH.md
+HELP.md
