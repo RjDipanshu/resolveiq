@@ -29,4 +29,17 @@ public interface TicketRepository extends JpaRepository<Ticket, Long> {
             @Param("priority") TicketPriority priority,
             Pageable pageable
     );
+
+    @Query("""
+        SELECT t FROM Ticket t
+        WHERE LOWER(t.createdBy) = LOWER(:createdBy)
+          AND (:status IS NULL OR t.status = :status)
+          AND (:priority IS NULL OR t.priority = :priority)
+    """)
+    Page<Ticket> findByCreatedByWithFilters(
+            @Param("status") TicketStatus status,
+            @Param("priority") TicketPriority priority,
+            @Param("createdBy") String createdBy,
+            Pageable pageable
+    );
 }

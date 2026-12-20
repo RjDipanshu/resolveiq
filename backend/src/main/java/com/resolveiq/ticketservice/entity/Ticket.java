@@ -42,6 +42,9 @@ public class Ticket {
     @Column(unique = true)
     private String idempotencyKey;
 
+    @Column(nullable = false, updatable = false)
+    private String createdBy;
+
     private LocalDateTime slaDueAt;
 
     @Column(nullable = false)

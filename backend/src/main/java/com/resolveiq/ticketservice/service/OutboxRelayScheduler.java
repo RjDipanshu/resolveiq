@@ -30,11 +30,13 @@ public class OutboxRelayScheduler {
         List<OutboxEvent> pending = outboxRepository.findTop20ByStatusOrderByCreatedAtAsc("PENDING");
         for (OutboxEvent event : pending) {
             try {
-                rabbitTemplate.convertAndSend(
-                        RabbitMqConfig.EXCHANGE,
-                        RabbitMqConfig.TRIAGE_ROUTING_KEY,
-                        event.getPayload()
-                );
+                String routingKey = switch (event.getEventType()) {
+                    case "TICKET_CREATED" -> RabbitMqConfig.TRIAGE_ROUTING_KEY;
+                    case "SEND_EMAIL" -> RabbitMqConfig.EMAIL_ROUTING_KEY;
+                    default -> throw new IllegalArgumentException("Unknown outbox event type: " + event.getEventType());
+                };
+
+                rabbitTemplate.convertAndSend(RabbitMqConfig.EXCHANGE, routingKey, event.getPayload());
                 event.setStatus("PROCESSED");
                 outboxRepository.save(event);
             } catch (Exception ex) {
